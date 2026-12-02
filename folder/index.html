@@ -207,7 +207,8 @@
     const ROOT = 'folder';                 // 仓库根目录下存放文件的文件夹
     const API = `https://api.github.com/repos/${OWNER}/${REPO}`;
     const PWD_HASH = '75e96a589935a1a6e28cb3e4d8d1b27ef987c2ff0f55221575e5802686126672';
-    const TOKEN_KEY = 'lcz_drive_token';
+    const TOKEN_KEY = 'lcz_drive_token_s';   // 仅存在当前标签页，关闭即清
+    const KEY_FILE = 'key.json';             // 密码加密后的令牌文件
     const UNLOCK_KEY = 'lcz_drive_admin';
     const BASE = new URL('.', location.href).href;
 
@@ -285,7 +286,23 @@
       txt.textContent = text || '';
     }
     const tick = () => new Promise(r => setTimeout(r, 30));
-    const getToken = () => localStorage.getItem(TOKEN_KEY) || '';
+    const getToken = () => sessionStorage.getItem(TOKEN_KEY) || '';
+    const setToken = t => sessionStorage.setItem(TOKEN_KEY, t || '');
+
+    // 用管理密码解密 key.json，得到 GitHub 令牌
+    async function decryptToken(password) {
+      const res = await fetch(KEY_FILE, { cache: 'no-store' });
+      if (!res.ok) throw new Error('密钥文件缺失');
+      const k = await res.json();
+      const b64d = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+      const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+      const key = await crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: b64d(k.salt), iterations: k.iter, hash: 'SHA-256' },
+        base, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
+      );
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(k.iv) }, key, b64d(k.ct));
+      return new TextDecoder().decode(plain);
+    }
 
     /* ============ GitHub API ============ */
     async function gh(rel, { method = 'GET', body } = {}) {
@@ -405,7 +422,7 @@
         let arr = Array.isArray(data) ? data : [];
         arr = arr.filter(it => {
           if (it.name.startsWith('.')) return false;                  // 隐藏 .gitkeep 等
-          if (path.length === 0 && it.name === 'index.html') return false; // 隐藏页面自身
+          if (path.length === 0 && (it.name === 'index.html' || it.name === KEY_FILE)) return false; // 隐藏页面自身与密钥文件
           return true;
         });
         arr.sort((a, b) => a.type === b.type
@@ -499,7 +516,7 @@
     function handleErr(e) {
       console.error(e);
       if (e.status === 401) {
-        setStatus('授权失败：GitHub 令牌无效或已过期，请点击右上角「管理设置」重新填写。', 'err');
+        setStatus('授权失败：密钥无效或已过期，请重新点击「更改」输入密码。', 'err');
       } else if (e.status === 403) {
         setStatus('访问受限：' + (e.message || 'GitHub 请求频率限制') + '，请稍后再试。', 'err');
       } else {
@@ -531,69 +548,48 @@
       inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok.click(); });
       ok.onclick = async () => {
         ok.disabled = true;
-        const pass = await sha256(inp.value);
-        ok.disabled = false;
-        if (pass !== PWD_HASH) {
+        ok.textContent = '验证中…';
+        const errEl = msg => {
           err.hidden = false;
-          err.textContent = '密码错误，请重试';
+          err.textContent = msg;
+          ok.disabled = false;
+          ok.textContent = '确定';
+        };
+        const pass = await sha256(inp.value);
+        if (pass !== PWD_HASH) {
+          errEl('密码错误，请重试');
           inp.value = '';
           inp.focus();
+          return;
+        }
+        try {
+          const token = await decryptToken(inp.value);
+          setToken(token);
+        } catch (e) {
+          errEl('密钥解密失败：' + (e.message || e));
           return;
         }
         sessionStorage.setItem(UNLOCK_KEY, '1');
         closeMask();
         updateUI();
-        if (!getToken()) openToken();
       };
     }
 
-    function openToken() {
-      const hasToken = !!getToken();
+    function openSettings() {
       modalBox.innerHTML = `
-        <h3>GitHub 写入令牌</h3>
-        <p class="muted">上传/删除/修改需要仓库写入权限。令牌只保存在你当前浏览器的本地存储中，不会写入网站代码。</p>
-        <input class="in" id="tk" type="password" placeholder="github_pat_..." autocomplete="off" />
-        <p class="err" id="err" hidden></p>
-        ${hasToken ? '<p style="margin-top:.7rem"><button class="link" id="clearBtn">清除已保存的令牌</button></p>' : ''}
+        <h3>管理模式</h3>
+        <p class="muted">密钥已由密码自动解密，仅在当前标签页内有效，关闭页面后自动清除。</p>
         <div class="mact">
-          <button class="btn ghost" id="cancelBtn">稍后</button>
-          <button class="btn" id="okBtn">保存</button>
+          <button class="btn ghost" id="logoutBtn2">退出管理</button>
+          <button class="btn" id="closeBtn">关闭</button>
         </div>`;
       openMask();
-      const inp = modalBox.querySelector('#tk');
-      const err = modalBox.querySelector('#err');
-      const ok = modalBox.querySelector('#okBtn');
-      inp.focus();
-      modalBox.querySelector('#cancelBtn').onclick = closeMask;
-      const clearBtn = modalBox.querySelector('#clearBtn');
-      if (clearBtn) clearBtn.onclick = () => {
-        localStorage.removeItem(TOKEN_KEY);
+      modalBox.querySelector('#closeBtn').onclick = closeMask;
+      modalBox.querySelector('#logoutBtn2').onclick = () => {
+        sessionStorage.removeItem(UNLOCK_KEY);
+        sessionStorage.removeItem(TOKEN_KEY);
         closeMask();
-        loadDir();
-      };
-      ok.onclick = async () => {
-        const v = inp.value.trim();
-        if (!v) {
-          err.hidden = false;
-          err.textContent = '请填写令牌';
-          return;
-        }
-        ok.disabled = true;
-        ok.textContent = '验证中…';
-        try {
-          const r = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}`, {
-            headers: { 'Authorization': 'Bearer ' + v, 'Accept': 'application/vnd.github+json' }
-          });
-          if (!r.ok) throw new Error('令牌无效或无权限（HTTP ' + r.status + '）');
-          localStorage.setItem(TOKEN_KEY, v);
-          closeMask();
-          loadDir();
-        } catch (e) {
-          ok.disabled = false;
-          ok.textContent = '保存';
-          err.hidden = false;
-          err.textContent = e.message;
-        }
+        updateUI();
       };
     }
 
@@ -608,16 +604,17 @@
       renderBig(bigAssets);
     }
 
-    adminBtn.onclick = () => { unlocked ? openToken() : openLock(); };
+    adminBtn.onclick = () => { unlocked ? openSettings() : openLock(); };
     $('logoutBtn').onclick = () => {
       sessionStorage.removeItem(UNLOCK_KEY);
+      sessionStorage.removeItem(TOKEN_KEY);
       updateUI();
     };
 
     /* ============ 写操作 ============ */
     function requireToken() {
       if (getToken()) return true;
-      openToken();
+      setStatus('请先点击右上角「更改」输入管理密码。', 'err');
       return false;
     }
 
