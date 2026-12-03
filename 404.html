@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>LinguaVerse</title>
+<script>
+(function () {
+  var p = window.location.pathname;
+  if (p === "/app" || p.indexOf("/app/") === 0) {
+    window.location.replace("/app/");
+  } else {
+    document.body.innerHTML = "<h1>404</h1><p>页面不存在</p>";
+  }
+})();
+</script>
+</head>
+<body></body>
+</html>
